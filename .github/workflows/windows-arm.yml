@@ -1,0 +1,61 @@
+name: Windows ARM64 build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-arm64:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+      - run: rustup target add aarch64-pc-windows-msvc
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - run: cargo build --release --target aarch64-pc-windows-msvc
+      - name: Verify standalone Windows runtime
+        shell: pwsh
+        run: |
+          $binary = "target\aarch64-pc-windows-msvc\release\tidalfast.exe"
+          $imports = & dumpbin /dependents $binary | Out-String
+          if ($imports | Select-String -Pattern 'MSVCP[0-9_]*\.dll|VCRUNTIME[0-9_]*\.dll') { throw "Imports MSVC runtime" }
+          $headers = & dumpbin /headers $binary | Out-String
+          if ($headers -notmatch 'AA64 machine \(ARM64\)') { throw "Not ARM64" }
+          & $binary --version
+      - name: Package portable ZIP
+        shell: bash
+        run: |
+          name="tidalfast-v${{ steps.version.outputs.version }}-aarch64-pc-windows-msvc"
+          mkdir -p "dist/$name"
+          cp target/aarch64-pc-windows-msvc/release/tidalfast.exe README.md LICENSE packaging/tidalfast-portable.txt "dist/$name/"
+          cd dist
+          7z a "$name.zip" "$name"
+      - name: Installer
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DVersion=$version" "/DArch=aarch64" `
+            "/DBinary=$PWD\target\aarch64-pc-windows-msvc\release\tidalfast.exe" `
+            "/DOutputDir=$PWD\dist" packaging\windows\tidalfast.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tidalfast-windows-arm64
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+          if-no-files-found: error
